@@ -100,6 +100,9 @@ async fn get_file_path_from_server(stream: &mut TcpStream) -> String {
     if bytes_read == 0 {
         return "".to_string();
     }
+    if bytes_read != 8 {
+        panic!("Err: Server did not send file name size correctly");
+    }
 
     let file_name_size = u64::from_be_bytes(file_size_buffer[..8].try_into().unwrap());
     println!("File name size: {}", file_name_size);
@@ -109,22 +112,27 @@ async fn get_file_path_from_server(stream: &mut TcpStream) -> String {
     }
 
     let mut buffer = [0; 1024];
-    let mut bytes_read_total = 0;
+    let mut bytes_remaining = file_name_size as i64;
     let mut file_name_bytes = Vec::new();
     loop {
-        let bytes_read = stream
-            .read(&mut buffer[..file_name_size as usize])
+        let bytes_to_read = if bytes_remaining < buffer.len() as i64 {
+            bytes_remaining as usize
+        } else {
+            buffer.len()
+        };
+        stream
+            .read_exact(&mut buffer[..bytes_to_read])
             .await
             .expect("Failed to read data from server");
-        if bytes_read == 0 {
+        if bytes_to_read == 0 {
             panic!("Err: Server did not send file name");
         }
-        file_name_bytes.extend_from_slice(&buffer[..bytes_read]);
-        bytes_read_total += bytes_read as u64;
-        if bytes_read_total == file_name_size {
+        file_name_bytes.extend_from_slice(&buffer[..bytes_to_read]);
+        bytes_remaining -= bytes_to_read as i64;
+        if bytes_remaining == 0 {
             break;
         }
-        if bytes_read_total > file_name_size {
+        if bytes_remaining < 0 {
             panic!("Err: Server sent more data than expected for file name");
         }
     }
@@ -164,19 +172,19 @@ async fn save_file_from_server(stream: &mut TcpStream, out_dir: &str, file_path:
         } else {
             chunk.len()
         };
-        let bytes_read = stream
-            .read(&mut chunk[..bytes_to_read])
+        stream
+            .read_exact(&mut chunk[..bytes_to_read])
             .await
             .expect("Failed to read data from server");
-        if bytes_read == 0 {
+        if bytes_to_read == 0 {
             break;
         }
         // total_bytes_read += bytes_read as u64;
         out_file
-            .write_all(&chunk[..bytes_read])
+            .write_all(&chunk[..bytes_to_read])
             .expect("Failed to write data to file");
         chunks_read += 1;
-        bytes_remaining -= bytes_read as u64;
+        bytes_remaining -= bytes_to_read as u64;
         if bytes_remaining == 0 {
             break;
         }
